@@ -1,0 +1,75 @@
+name: build-zssdk-onnxruntime-arm64-glibc217
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - name: Fetch exact upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/onnxruntime
+          ref: 2d924974ef147392ced8409d36bd6d2e7fcc8a74
+          submodules: true
+          persist-credentials: false
+      - name: Validate source revision and compiler image
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = 2d924974ef147392ced8409d36bd6d2e7fcc8a74
+          test -f cmake/external/onnx/onnx/onnx.proto
+          docker pull ghcr.io/csukuangfj/manylinux2014-aarch64-gcc11:latest
+          docker image inspect ghcr.io/csukuangfj/manylinux2014-aarch64-gcc11:latest --format '{{index .RepoDigests 0}}' > container-digest.txt
+          cat container-digest.txt
+      - name: Build ONNX Runtime from source in ARM64 glibc 2.17
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/arm64 -v "$PWD:/shared" -w /shared ghcr.io/csukuangfj/manylinux2014-aarch64-gcc11:latest bash -euo pipefail -c '
+            export GCC_ROOT=/opt/gcc-11.4.0
+            export CC="$GCC_ROOT/bin/gcc" CXX="$GCC_ROOT/bin/g++"
+            export PATH="$GCC_ROOT/bin:$PATH"
+            PYBIN_DIR=$(find /opt/_internal -type d -path "*/cpython-3.10.*/bin" -print -quit)
+            test -n "$PYBIN_DIR"
+            export PATH="$PYBIN_DIR:$PATH"
+            python3 -m pip install --disable-pip-version-check ninja
+            python3 tools/ci_build/build.py \
+              --cmake_extra_defines onnxruntime_BUILD_UNIT_TESTS=OFF \
+              --cmake_extra_defines CMAKE_CXX_FLAGS="-static-libstdc++ -static-libgcc" \
+              --cmake_extra_defines CMAKE_C_FLAGS="-static-libgcc" \
+              --build_dir /shared/build-shared \
+              --cmake_generator Ninja --config Release \
+              --update --build --parallel 2 --skip_tests \
+              --compile_no_warning_as_error --build_shared_lib \
+              --skip_submodule_sync --allow_running_as_root
+          '
+      - name: Verify ARM64 glibc 2.17 and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qa
+          find build-shared -type f -name 'libonnxruntime.so*' > qa/paths.txt
+          cat qa/paths.txt
+          test "$(wc -l < qa/paths.txt)" -eq 1
+          cp "$(head -1 qa/paths.txt)" qa/libonnxruntime.so
+          cp LICENSE qa/LICENSE
+          cp ThirdPartyNotices.txt qa/ThirdPartyNotices.txt
+          readelf -h qa/libonnxruntime.so > qa/elf-header.txt
+          readelf -d qa/libonnxruntime.so > qa/elf-dynamic.txt
+          readelf --version-info qa/libonnxruntime.so > qa/elf-versions.txt
+          python3 -c 'from pathlib import Path; import re; p=Path("qa"); h=(p/"elf-header.txt").read_text(); d=(p/"elf-dynamic.txt").read_text(); v=(p/"elf-versions.txt").read_text(); assert "ELF64" in h and "AArch64" in h; syms=[tuple(map(int,x)) for x in re.findall(r"GLIBC_(\d+)\.(\d+)",v)]; assert syms and max(syms)<=(2,17),syms; needed=[x.split("[")[1].split("]")[0] for x in d.splitlines() if "(NEEDED)" in x and "[" in x]; assert "libstdc++.so.6" not in needed and "libgcc_s.so.1" not in needed,needed; print("PASS ARM64 GLIBC <= 2.17",needed)'
+          echo 'ORT_SOURCE_COMMIT=2d924974ef147392ced8409d36bd6d2e7fcc8a74' > qa/provenance.txt
+          cat container-digest.txt >> qa/provenance.txt
+          sha256sum qa/libonnxruntime.so qa/LICENSE qa/ThirdPartyNotices.txt > qa/SHA256SUMS
+      - name: Upload internal QA only
+        uses: actions/upload-artifact@v4
+        with:
+          name: zssdk-ort1244-linux-arm64-glibc217-qa
+          path: qa/
+          retention-days: 7
+          if-no-files-found: error
+
