@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
     allocator->Free(allocator, output_names[i]);
   }
   printf("PASS model=%s ort=%s input=%lldx%lldx%lldx%lld output_elements=%zu\n",
-         argv[2], api->GetVersionString(),
+         argv[2], base->GetVersionString(),
          (long long)shape[0], (long long)shape[1],
          (long long)shape[2], (long long)shape[3], validated);
   api->ReleaseValue(input_tensor);
