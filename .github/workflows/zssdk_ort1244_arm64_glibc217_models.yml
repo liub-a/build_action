@@ -47,8 +47,11 @@ jobs:
           curl --fail --location --retry 3 --silent --show-error \
             'https://raw.githubusercontent.com/microsoft/onnxruntime/2d924974ef147392ced8409d36bd6d2e7fcc8a74/include/onnxruntime/core/session/onnxruntime_c_api.h' \
             -o include/onnxruntime_c_api.h
+          curl --fail --location --retry 3 --silent --show-error \
+            'https://raw.githubusercontent.com/microsoft/onnxruntime/2d924974ef147392ced8409d36bd6d2e7fcc8a74/include/onnxruntime/core/session/onnxruntime_ep_c_api.h' \
+            -o include/onnxruntime_ep_c_api.h
           cp qa/zssdk_ort1244_arm64_model_smoke.c qa/ort_model_smoke.c
-          sha256sum include/onnxruntime_c_api.h qa/ort_model_smoke.c > qa/runtime-smoke-input-sha256.txt
+          sha256sum include/onnxruntime_c_api.h include/onnxruntime_ep_c_api.h qa/ort_model_smoke.c > qa/runtime-smoke-input-sha256.txt
 
       - name: Compile C test in actual glibc 2.17 container and infer both models
         shell: bash
