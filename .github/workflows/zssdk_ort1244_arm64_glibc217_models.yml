@@ -63,10 +63,11 @@ jobs:
                 -I/shared/include \
                 -o /shared/qa/ort_model_smoke /shared/qa/ort_model_smoke.c \
                 -L/shared/qa -lonnxruntime -lm
+              ln -s libonnxruntime.so /shared/qa/libonnxruntime.so.1
               export LD_LIBRARY_PATH=/shared/qa
               ldd /shared/qa/ort_model_smoke > /shared/qa/runtime-smoke-ldd.txt
               cat /shared/qa/runtime-smoke-ldd.txt
-              grep -F "libonnxruntime.so => /shared/qa/libonnxruntime.so" \
+              grep -F "libonnxruntime.so.1 => /shared/qa/libonnxruntime.so.1" \
                 /shared/qa/runtime-smoke-ldd.txt
               timeout 110s /shared/qa/ort_model_smoke /shared/models/det.onnx det \
                 | tee /shared/qa/real-det-inference.log
