@@ -1,0 +1,99 @@
+name: verify-zssdk-ort1244-arm64-glibc217-models
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  model-inference:
+    name: Real PP-OCRv6 det + rec on glibc 2.17 ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CONTAINER: ghcr.io/csukuangfj/manylinux2014-aarch64-gcc11@sha256:ccd609ac2de4c108746b09ee60ef0d924e277495944c3ccdecc98d560e8439f4
+    steps:
+      - name: Checkout public QA C source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download exact self-built ONNX Runtime and public models
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          mkdir -p qa include models
+          gh run download 49537906476 -R liub-a/build_action \
+            --name zssdk-ort1244-linux-arm64-glibc217-qa --dir qa
+          sha256sum -c qa/SHA256SUMS
+          printf '%s\n' \
+            '1e0a5a4969a89a0ba8693344e427c4c2f3e8304a9d7ff210e5c459ee36f023e4  qa/libonnxruntime.so' \
+            | sha256sum -c -
+          grep -F 'ORT_SOURCE_COMMIT=2d924974ef147392ced8409d36bd6d2e7fcc8a74' qa/provenance.txt
+          curl --fail --location --retry 3 --silent --show-error \
+            'https://github.com/GreatV/oar-ocr/releases/download/v0.7.0/pp-ocrv6_small_det.onnx' \
+            -o models/det.onnx
+          curl --fail --location --retry 3 --silent --show-error \
+            'https://github.com/GreatV/oar-ocr/releases/download/v0.7.0/pp-ocrv6_small_rec.onnx' \
+            -o models/rec.onnx
+          printf '%s\n' \
+            'd73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e  models/det.onnx' \
+            '5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634  models/rec.onnx' \
+            | sha256sum -c -
+          curl --fail --location --retry 3 --silent --show-error \
+            'https://raw.githubusercontent.com/microsoft/onnxruntime/2d924974ef147392ced8409d36bd6d2e7fcc8a74/include/onnxruntime/core/session/onnxruntime_c_api.h' \
+            -o include/onnxruntime_c_api.h
+          cp qa/zssdk_ort1244_arm64_model_smoke.c qa/ort_model_smoke.c
+          sha256sum include/onnxruntime_c_api.h qa/ort_model_smoke.c > qa/runtime-smoke-input-sha256.txt
+
+      - name: Compile C test in actual glibc 2.17 container and infer both models
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$CONTAINER"
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD:/shared" -w /shared "$CONTAINER" bash -euo pipefail -c '
+              test "$(uname -m)" = aarch64
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
+              /opt/gcc-11.4.0/bin/gcc -std=c11 -O2 -Wall -Wextra -Werror \
+                -I/shared/include \
+                -o /shared/qa/ort_model_smoke /shared/qa/ort_model_smoke.c \
+                -L/shared/qa -lonnxruntime -lm
+              export LD_LIBRARY_PATH=/shared/qa
+              ldd /shared/qa/ort_model_smoke > /shared/qa/runtime-smoke-ldd.txt
+              cat /shared/qa/runtime-smoke-ldd.txt
+              grep -F "libonnxruntime.so => /shared/qa/libonnxruntime.so" \
+                /shared/qa/runtime-smoke-ldd.txt
+              timeout 110s /shared/qa/ort_model_smoke /shared/models/det.onnx det \
+                | tee /shared/qa/real-det-inference.log
+              timeout 110s /shared/qa/ort_model_smoke /shared/models/rec.onnx rec \
+                | tee /shared/qa/real-rec-inference.log
+              grep -E "^PASS model=det ort=1\\.24\\.4 " /shared/qa/real-det-inference.log
+              grep -E "^PASS model=rec ort=1\\.24\\.4 " /shared/qa/real-rec-inference.log
+            '
+
+      - name: Save reproducible test evidence (no model weights)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cp qa/runtime-smoke-ldd.txt qa/real-det-inference.log \
+            qa/real-rec-inference.log qa/runtime-smoke-input-sha256.txt \
+            qa/provenance.txt evidence/
+          printf '%s\n' 'Linux ARM64 glibc 2.17 actual C API inference' \
+            'det: PASS' 'rec: PASS' 'ZSSDK private source was not used' \
+            > evidence/result.txt
+          sha256sum evidence/* > evidence/SHA256SUMS
+          cat evidence/result.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: zssdk-ort1244-arm64-glibc217-real-models-evidence
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
