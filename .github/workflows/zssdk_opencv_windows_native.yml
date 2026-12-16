@@ -1,0 +1,50 @@
+name: verify-zssdk-opencv-windows-native
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: cmd
+    env:
+      OPENCV_COMMIT: 0654a42e19215ef25b1d367d822f3c630447e7c7
+      LLVM_RELEASE: "20261117"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned public source and compiler
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/opencv/opencv.git opencv-src || exit /b 1
+          git -C opencv-src checkout %OPENCV_COMMIT% || exit /b 1
+          git -C opencv-src rev-parse HEAD || exit /b 1
+          gh release download %LLVM_RELEASE% -R mstorsjo/llvm-mingw -p "llvm-mingw-%LLVM_RELEASE%-ucrt-x86_64.zip" -D toolchain-download || exit /b 1
+          tar -xf toolchain-download\llvm-mingw-%LLVM_RELEASE%-ucrt-x86_64.zip || exit /b 1
+          llvm-mingw-%LLVM_RELEASE%-ucrt-x86_64\bin\x86_64-w64-mingw32-clang++ --version || exit /b 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Compile OCR-only OpenCV DLLs
+        run: |
+          set "TOOL=%CD%\llvm-mingw-%LLVM_RELEASE%-ucrt-x86_64\bin"
+          set "PATH=%TOOL%;%PATH%"
+          cmake -S opencv-src -B opencv-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="%CD%/opencv-install" -DCMAKE_C_COMPILER="%TOOL%/x86_64-w64-mingw32-clang.exe" -DCMAKE_CXX_COMPILER="%TOOL%/x86_64-w64-mingw32-clang++.exe" -DCMAKE_RC_COMPILER="%TOOL%/x86_64-w64-mingw32-windres.exe" -DCMAKE_SHARED_LINKER_FLAGS=-static -DCMAKE_EXE_LINKER_FLAGS=-static -DBUILD_LIST=core,imgproc -DBUILD_SHARED_LIBS=ON -DBUILD_opencv_world=OFF -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOCS=OFF -DBUILD_opencv_apps=OFF -DBUILD_JAVA=OFF -DBUILD_opencv_python2=OFF -DBUILD_opencv_python3=OFF -DOPENCV_ENABLE_NONFREE=OFF -DWITH_LAPACK=OFF -DWITH_OPENBLAS=OFF -DWITH_MKL=OFF -DWITH_TBB=OFF -DWITH_OPENMP=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_EIGEN=OFF -DWITH_PROTOBUF=OFF -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF -DWITH_OPENCL=OFF -DWITH_CUDA=OFF -DWITH_KLEIDICV=OFF -DWITH_CAROTENE=OFF -DWITH_JPEG=OFF -DWITH_PNG=OFF -DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF -DWITH_JASPER=OFF -DWITH_ZLIB=OFF -DBUILD_ZLIB=OFF -DWITH_OPENJPEG=OFF -DWITH_VTK=OFF || exit /b 1
+          cmake --build opencv-build --parallel 4 || exit /b 1
+          cmake --install opencv-build || exit /b 1
+      - name: Stage only two DLLs and compile independent smoke
+        run: |
+          set "TOOL=%CD%\llvm-mingw-%LLVM_RELEASE%-ucrt-x86_64\bin"
+          mkdir qa-stage || exit /b 1
+          python qa/zssdk_opencv_windows_native.py stage opencv-install qa-stage || exit /b 1
+          "%TOOL%\x86_64-w64-mingw32-clang++.exe" -O2 -static -Iopencv-install/include -Iopencv-install/include/opencv4 qa/zssdk_opencv_windows_native.cpp -Lqa-stage -lopencv_imgproc4140 -lopencv_core4140 -o qa-stage\smoke.exe || exit /b 1
+          python qa/zssdk_opencv_windows_native.py audit "%TOOL%\llvm-objdump.exe" qa-stage || exit /b 1
+      - name: Run isolated native Windows smoke
+        run: |
+          python qa/zssdk_opencv_windows_native.py run qa-stage || exit /b 1
+      - name: Scope
+        run: |
+          echo Independent public OpenCV core/imgproc native Windows smoke; not ZSSDK Go ABI or OCR release acceptance.
